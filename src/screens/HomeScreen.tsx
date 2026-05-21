@@ -1,88 +1,131 @@
-import React, { useEffect, useState } from 'react';
-import {
-  Alert,
-  Linking,
-  PermissionsAndroid,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import {
-  onCallStateChange,
-  startCallDetection,
-  stopCallDetection,
-} from '../modules/CallDetection';
+import React, { useEffect, useRef, useState } from "react";
+import { Alert, Linking, PermissionsAndroid, StyleSheet, Text, View } from "react-native";
+import { formatInternationalPhone } from "../components/numberFormatter";
+import { onCallStateChange, startCallDetection, stopCallDetection } from "../modules/CallDetection";
 
 export default function HomeScreen() {
-  const [status, setStatus] = useState('Waiting'); // 👈 default text
+	const [status, setStatus] = useState("Waiting"); // 👈 default text
+	const [callingNumber, setCallingNumber] = useState("");
+	const [debugInfo, setDebugInfo] = useState("Initializing...");
+	const lastKnownNumberRef = useRef("");
 
-  useEffect(() => {
-    const setup = async () => {
-      let granted = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
-      );
+	useEffect(() => {
+		const setup = async () => {
+			try {
+				let phoneStateGranted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE);
+				let callLogGranted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG);
 
-      if (!granted) {
-        const result = await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
-          {
-            title: 'Phone State Permission',
-            message: 'App needs access to detect incoming calls.',
-            buttonPositive: 'Allow',
-          },
-        );
+				setDebugInfo(`Perms: PS=${phoneStateGranted}, CL=${callLogGranted}`);
 
-        if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-          // Send them to app settings
-          Alert.alert(
-            'Permission Required',
-            'Please enable Phone permission in Settings to detect incoming calls.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Open Settings', onPress: () => Linking.openSettings() },
-            ],
-          );
-          return;
-        }
+				if (!phoneStateGranted || !callLogGranted) {
+					const permissions: string[] = [];
+					if (!phoneStateGranted) permissions.push(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE);
+					if (!callLogGranted) permissions.push(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG);
 
-        if (result !== PermissionsAndroid.RESULTS.GRANTED) return;
-      }
+					const result = await PermissionsAndroid.requestMultiple(permissions as any);
 
-      const res = await startCallDetection();
-      console.log('startCallDetection result:', res);
+					if (
+						result[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN ||
+						result[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN
+					) {
+						// Send them to app settings
+						Alert.alert(
+							"Permissions Required",
+							"Please enable Phone State and Call Log permissions in Settings to detect incoming calls.",
+							[
+								{ text: "Cancel", style: "cancel" },
+								{ text: "Open Settings", onPress: () => Linking.openSettings() },
+							],
+						);
+						return;
+					}
 
-      const sub = onCallStateChange(({ state }) => {
-        console.log('Call state changed:', state);
-        if (state === 'RINGING') setStatus('Ringing');
-        else if (state === 'IDLE') setStatus('Waiting');
-        else if (state === 'OFFHOOK') setStatus('In Call');
-      });
+					if (
+						result[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] !== PermissionsAndroid.RESULTS.GRANTED ||
+						result[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] !== PermissionsAndroid.RESULTS.GRANTED
+					) {
+						setDebugInfo("Permissions denied by user");
+						return;
+					}
+					setDebugInfo("Permissions granted after request");
+				}
 
-      return () => {
-        sub.remove();
-        stopCallDetection();
-      };
-    };
+				console.log("Starting call detection...");
+				const res = await startCallDetection();
+				console.log("startCallDetection result:", res);
+				setDebugInfo(`Listener started: ${res}`);
 
-    setup();
-  }, []);
+				console.log("Registering event listener...");
+				const sub = onCallStateChange(({ state, number }) => {
+					console.log("📞 Call event received:", { state, number });
+					console.log("Call state changed:", state);
+					console.log("Call number:", number);
 
-  return (
-    <View style={styles.container}>
-      <Text style={styles.status}>{status}</Text>
-    </View>
-  );
+					const effectiveNumber = number?.trim() || lastKnownNumberRef.current;
+					if (number?.trim()) {
+						lastKnownNumberRef.current = number;
+					}
+
+					setDebugInfo(`Event: ${state}, Number: ${effectiveNumber}`);
+
+					if (state === "RINGING") {
+						setStatus("Ringing");
+						setCallingNumber(effectiveNumber);
+					} else if (state === "IDLE") {
+						setStatus("Waiting");
+						setCallingNumber("");
+						lastKnownNumberRef.current = "";
+					} else if (state === "OFFHOOK") {
+						setStatus("In Call");
+						setCallingNumber(effectiveNumber);
+					}
+				});
+
+				console.log("Event listener registered");
+
+				return () => {
+					sub.remove();
+					stopCallDetection();
+				};
+			} catch (error) {
+				console.error("Setup error:", error);
+				setDebugInfo(`Error: ${error}`);
+			}
+		};
+
+		setup();
+	}, []);
+
+	return (
+		<View style={styles.container}>
+			<Text style={styles.status}>{status}</Text>
+			<Text style={styles.number}>{formatInternationalPhone(callingNumber) || "Unknown"}</Text>
+			<Text style={styles.debug}>{debugInfo}</Text>
+		</View>
+	);
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#fff',
-  },
-  status: {
-    fontSize: 32,
-    fontWeight: 'bold',
-  },
+	container: {
+		flex: 1,
+		justifyContent: "center",
+		alignItems: "center",
+		backgroundColor: "#fff",
+		paddingHorizontal: 20,
+	},
+	status: {
+		fontSize: 32,
+		fontWeight: "bold",
+	},
+	number: {
+		fontSize: 24,
+		marginTop: 16,
+		color: "#666",
+	},
+	debug: {
+		fontSize: 12,
+		marginTop: 32,
+		color: "#999",
+		textAlign: "center",
+	},
 });
